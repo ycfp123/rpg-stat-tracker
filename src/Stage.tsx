@@ -73,6 +73,14 @@ function gear(n: string, c: string): Gear | undefined {
     return v === undefined ? undefined : {n: n?.trim() || c, v, c};
 }
 
+// Best guess for an object nobody has equipped, so the blow lands this turn.
+function improvise(text: string, fallback: string): Gear {
+    const c = /\b(knife|blade|sword|machete|dagger|axe|hatchet)\b/i.test(text) ? "blade"
+        : /\b(pillow|balloon|paper|sock|sponge|plush)\b/i.test(text) ? "harmless" : "improvised";
+    const n = text.split(/\s+(?:as|and|to|at|in|on|into|across|before|while|so)\b/i)[0].trim();
+    return {n: n || fallback, v: WEAPONS[c], c};
+}
+
 function make(name: string, skill = 2): Fighter {
     const s = Math.min(Math.max(Math.floor(skill) || 2, 1), 5);
     return {name: name.trim(), lvl: s, xp: 0, hp: 16 + 8 * s, max: 16 + 8 * s, atk: 3 + 2 * s, def: s, spd: 2 + s, lck: s};
@@ -215,11 +223,22 @@ export class Stage extends StageBase<any, Chat, State, any> {
     // Adds one character or a numbered group. Also rates a card character or player once.
     spawn(name: string, skill: number, foe: boolean, count: number, pow = 0, agi = 0): string[] {
         name = name.trim();
-        const old = this.state.roster[key(name)];
-        if (count <= 1 && old && (old.unrated || old.hp)) {
-            if (old.unrated) this.state.roster[key(name)] = physique({...old, ...make(old.name, skill), pow: 0, foe, unrated: false}, pow, agi);
-            return [key(name)];
+        const base = key(name).replace(/\s+\d+$/, "");
+        const id = this.state.roster[key(name)] ? key(name) : this.state.roster[base] ? base : undefined;
+        if (id) {
+            const old = this.state.roster[id];
+            if (old.unrated) {
+                const rated = physique({...old, ...make(old.name, skill), pow: 0, foe, unrated: false}, pow, agi);
+                // Rating sets their stats but keeps damage already taken.
+                rated.hp = old.hp ? Math.max(1, rated.max - (old.max - old.hp)) : 0;
+                this.state.roster[id] = rated;
+            }
+            return [id];
         }
+        // A group that is still standing is not added a second time.
+        const standing = Object.keys(this.state.roster).filter(k =>
+            k.replace(/\s+\d+$/, "") === base && this.state.roster[k].hp);
+        if (standing.length) return standing;
         const out: string[] = [];
         for (let i = 1; out.length < Math.min(Math.max(count || 1, 1), 8); i++) {
             const n = count <= 1 && i === 1 ? name : `${name} ${i}`;
@@ -246,17 +265,22 @@ export class Stage extends StageBase<any, Chat, State, any> {
             let target = this.mentioned(after).find(k => k !== this.state.player && r[k].hp);
             if (!target && /\b(him|her|them|it|one|guy|man|woman|closest|nearest|enemy|attacker)/i.test(after))
                 target = this.state.scene.find(k => r[k]?.foe && r[k].hp);
+            if (!target && /\b(him|her|them)\b/i.test(after))
+                target = this.state.scene.find(k => k !== this.state.player && r[k]?.hp);
             if (!target) continue;
             const kinds = found.map(x => x.kind), w = me.weapon, hits = blows(clause);
-            if (kinds.includes("thrown")) return "later";
             if (kinds.includes("unarmed")) return {target, hits};
-            const using = after.match(/\bwith (?:a|an|the|my) ([\w -]+)/i)?.[1];
+            const gun = !!w && ["sidearm", "rifle", "heavy"].includes(w.c);
+            if (kinds.includes("thrown")) return {target, weapon: improvise(after, "a thrown object"), hits};
+            const using = after.match(/\bwith (?:a|an|the|my|his|her) ([\w -]+)/i)?.[1]
+                ?? after.match(/^(?:swing(?:s|ing)?|swung) (?:a|an|the|my|his|her) (?!fist|hand|arm|leg|foot)([\w -]+)/i)?.[1];
             if (using) {
                 if (/\b(fist|hand|foot|knee)/i.test(using)) return {target, hits};
-                return w && key(using).includes(key(w.n).split(" ").pop()!) ? {target, weapon: w, hits} : "later";
+                if (w && key(using).includes(key(w.n).split(" ").pop()!)) return {target, weapon: w, hits};
+                return kinds.includes("ranged") ? "later" : {target, weapon: improvise(using, "an object"), hits};
             }
-            if (kinds.includes("ranged")) return w && ["sidearm", "rifle", "heavy"].includes(w.c) ? {target, weapon: w, hits} : "later";
-            if (kinds.includes("blade")) return w?.c === "blade" ? {target, weapon: w, hits} : "later";
+            if (kinds.includes("ranged")) return gun ? {target, weapon: w, hits} : "later";
+            if (kinds.includes("blade")) return {target, weapon: w?.c === "blade" ? w : {n: "a blade", v: WEAPONS.blade, c: "blade"}, hits};
             return {target, weapon: w, hits};
         }
     }
@@ -385,7 +409,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
         return {
             stageDirections: `[Stats: ${sheet}.` +
                 (results.length ? ` Resolved, narrate exactly, without numbers: ${results.join(" ")}` : "") +
-                ` After your reply add any tags that apply. New or unrated character: <<new|Name|skill 1-5|foe or ally|count|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
+                ` After your reply add any tags that apply. New or unrated character only, never one already rated in Stats: <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
                 ` Item picked up or worn: <<gear|Name|item|type>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
                 ` <<atk|attacker or group|target|type|item>>, and stop before it lands. Finished exercise, practice or sport: <<train|Name, Name|strength,endurance,agility,sparring,aim|activity>>, listing the one or two it mainly builds, once per session.` +
                 ` Money changing hands: <<pay|payer|payee|amount|what for>> with realistic prices, using "world" for shops and employers.` +
