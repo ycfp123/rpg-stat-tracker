@@ -224,15 +224,16 @@ export class Stage extends StageBase<any, Chat, State, any> {
     become(name: string) {
         name = (name ?? "").trim();
         const k = key(name), old = this.state.player, r = this.state.roster;
-        if (!k || k === old || /^(you|player|user)$/.test(k) || r[k]?.foe) return;
+        if (!k || k === old || /^(you|player|user)$/.test(k)) return;
         const me = r[old], other = r[k];
         r[k] = !other ? {...me, name} : {...other, weapon: other.weapon ?? me.weapon, armor: other.armor ?? me.armor,
             cash: me.cash ?? other.cash, bank: me.bank ?? other.bank};
+        r[k] = {...r[k], foe: false, hidden: false};
         delete r[old];
         const swap = (x: string) => x === old ? k : x;
         this.state.player = k;
         this.state.scene = [...new Set(this.state.scene.map(swap))];
-        this.state.pending = this.state.pending.map(([a, t, w]) => [swap(a), swap(t), w]);
+        this.state.pending = this.state.pending.map(([a, t, w]): Attack => [swap(a), swap(t), w]).filter(([a, t]) => a !== t);
     }
 
     // Adds one character or a numbered group. Also rates a card character or player once.
@@ -407,6 +408,9 @@ export class Stage extends StageBase<any, Chat, State, any> {
                 return line;
             }
         }).trim();
+        // Catch the common ways of introducing a character, before any attack is worked out.
+        const intro = text.match(/\b(?:[Mm]y name is|[Mm]y name[’']s|[Mm]y character is|[Pp]laying as|I play(?: as)?)\s+([A-Z][\w’'-]+(?: [A-Z][\w’'-]+)?)/);
+        if (intro && /^(user|player)$/.test(this.state.player)) this.become(intro[1]);
         this.fight(text, results, involved);
 
         // Only characters in this scene cost tokens. Everyone else stays in storage.
@@ -427,7 +431,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
             stageDirections: `[Stats: ${sheet}.` +
                 (results.length ? ` Resolved, narrate exactly, without numbers: ${results.join(" ")}` : "") +
                 ` After your reply add any tags that apply.` +
-                (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known: <<me|Name>>.` : "") +
+                (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known, tag <<me|Name>> and never <<new>> for them.` : "") +
                 ` New or unrated character only, never one already rated in Stats: <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
                 ` Item picked up or worn: <<gear|Name|item|type>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
                 ` <<atk|attacker or group|target|type|item>>, and stop before it lands. Finished exercise, practice or sport: <<train|Name, Name|strength,endurance,agility,sparring,aim|activity>>, listing the one or two it mainly builds, once per session.` +
