@@ -220,9 +220,26 @@ export class Stage extends StageBase<any, Chat, State, any> {
             ...this.state.log].slice(0, 12);
     }
 
+    // Renames the player's block. If that name already has a block, the two are merged.
+    become(name: string) {
+        name = (name ?? "").trim();
+        const k = key(name), old = this.state.player, r = this.state.roster;
+        if (!k || k === old || /^(you|player|user)$/.test(k) || r[k]?.foe) return;
+        const me = r[old], other = r[k];
+        r[k] = !other ? {...me, name} : {...other, weapon: other.weapon ?? me.weapon, armor: other.armor ?? me.armor,
+            cash: me.cash ?? other.cash, bank: me.bank ?? other.bank};
+        delete r[old];
+        const swap = (x: string) => x === old ? k : x;
+        this.state.player = k;
+        this.state.scene = [...new Set(this.state.scene.map(swap))];
+        this.state.pending = this.state.pending.map(([a, t, w]) => [swap(a), swap(t), w]);
+    }
+
     // Adds one character or a numbered group. Also rates a card character or player once.
     spawn(name: string, skill: number, foe: boolean, count: number, pow = 0, agi = 0): string[] {
         name = name.trim();
+        if (/^(you|player|user)$/i.test(name)) name = this.state.roster[this.state.player].name;
+        if (key(name) === this.state.player) foe = false;
         const base = key(name).replace(/\s+\d+$/, "");
         const id = this.state.roster[key(name)] ? key(name) : this.state.roster[base] ? base : undefined;
         if (id) {
@@ -328,7 +345,8 @@ export class Stage extends StageBase<any, Chat, State, any> {
             results.push(this.strike(a, t, a.weapon));
             return `*${a.name} attacks ${t.name}.*`;
         }
-        if (cmd === "add") this.spawn(args[0], Number(args[1]), key(args[2] ?? "") === "foe", 1);
+        if (cmd === "me") this.become(args[0]);
+        else if (cmd === "add") this.spawn(args[0], Number(args[1]), key(args[2] ?? "") === "foe", 1);
         else if (cmd === "remove") delete this.state.roster[need(args[0])];
         else if (cmd === "rest") Object.values(this.state.roster).forEach(f => f.hp = f.max);
         else if (cmd === "skill") {
@@ -379,10 +397,9 @@ export class Stage extends StageBase<any, Chat, State, any> {
     async beforePrompt(msg: Message): Promise<Partial<StageResponse<Chat, State>>> {
         const results: string[] = [], involved = new Set<string>(), errors: string[] = [];
         let used = false;
-        const speaker = this.state.player;
-        const text = msg.content.replace(/^[ \t]*!(atk|add|remove|rest|equip|set|skill|build|hide|reveal|train|foe|ally|money)\b[ \t]*(.*)$/gim, (line, cmd, rest) => {
+        const text = msg.content.replace(/^[ \t]*!(me|atk|add|remove|rest|equip|set|skill|build|hide|reveal|train|foe|ally|money)\b[ \t]*(.*)$/gim, (line, cmd, rest) => {
             try {
-                const out = this.command(cmd.toLowerCase(), rest.trim(), speaker, results, involved);
+                const out = this.command(cmd.toLowerCase(), rest.trim(), this.state.player, results, involved);
                 used = true;
                 return out;
             } catch (e: any) {
@@ -409,7 +426,9 @@ export class Stage extends StageBase<any, Chat, State, any> {
         return {
             stageDirections: `[Stats: ${sheet}.` +
                 (results.length ? ` Resolved, narrate exactly, without numbers: ${results.join(" ")}` : "") +
-                ` After your reply add any tags that apply. New or unrated character only, never one already rated in Stats: <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
+                ` After your reply add any tags that apply.` +
+                (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known: <<me|Name>>.` : "") +
+                ` New or unrated character only, never one already rated in Stats: <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
                 ` Item picked up or worn: <<gear|Name|item|type>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
                 ` <<atk|attacker or group|target|type|item>>, and stop before it lands. Finished exercise, practice or sport: <<train|Name, Name|strength,endurance,agility,sparring,aim|activity>>, listing the one or two it mainly builds, once per session.` +
                 ` Money changing hands: <<pay|payer|payee|amount|what for>> with realistic prices, using "world" for shops and employers.` +
@@ -428,7 +447,11 @@ export class Stage extends StageBase<any, Chat, State, any> {
         const parts = (b: string) => b.split("|").map(x => x.trim());
         const who = (n: string) => /^(you|player|user)$/i.test(n) ? this.state.player : this.find(n);
         // Order matters: characters, then gear, then attacks.
-        let text = msg.content.replace(/<<new\|([^<>]+)>>/gi, (_, b) => {
+        const unnamed = /^(user|player)$/.test(this.state.player);
+        let text = msg.content.replace(/<<me\|([^<>]+)>>/gi, (_, n) => {
+            if (unnamed) this.become(n);
+            return "";
+        }).replace(/<<new\|([^<>]+)>>/gi, (_, b) => {
             const [name, skill, side, count, pow, agi, secret, wealth] = parts(b);
             if (name) introduced.push(...this.spawn(name, parseInt(skill, 10), key(side ?? "") === "foe", parseInt(count, 10) || 1, Number(pow), Number(agi)));
             introduced.forEach(k => {
