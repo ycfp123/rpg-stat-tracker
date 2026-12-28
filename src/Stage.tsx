@@ -22,7 +22,7 @@ type Fighter = {name: string, lvl: number, xp: number, hp: number, max: number, 
     aim?: number, end?: number, cash?: number, bank?: number, wealth?: string, train?: Record<string, number>, last?: Record<string, number>};
 type Hit = {label: string, aim: number, mult: number};
 type Attack = [string, string, Gear?, Hit?];
-type State = {roster: Record<string, Fighter>, player: string, scene: string[], log: string[], pending: Attack[], acted: boolean, turn?: number, notes?: string[], paid?: Record<string, number>};
+type State = {roster: Record<string, Fighter>, player: string, scene: string[], log: string[], pending: Attack[], acted: boolean, turn?: number, notes?: string[], paid?: Record<string, number>, struck?: string[]};
 type Chat = any;
 
 // Attack words, grouped by the kind of weapon they need.
@@ -144,6 +144,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
         if (crit && w?.c !== "harmless") dmg *= 2;
         const floor = !a.foe && !t.foe ? 1 : 0;   // friendly bouts stop before a knockout
         t.hp = Math.max(floor, t.hp - dmg);
+        (this.state.struck ??= []).push(key(t.name));
         let out = `${a.name} ${crit ? "CRITS" : "hits"} ${t.name}${where} for ${dmg} with ${w?.n ?? "bare hands"}` +
             (t.hp ? (t.hidden ? "." : ` (${t.hp}/${t.max} HP left).`) : `; ${t.name} is defeated.`);
         if (!t.hp) { t.hidden = false; out += this.reward(a, t); }
@@ -470,6 +471,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
     async beforePrompt(msg: Message): Promise<Partial<StageResponse<Chat, State>>> {
         const results: string[] = [], involved = new Set<string>(), errors: string[] = [];
         let used = false;
+        this.state.struck = [];
         const text = msg.content.replace(/^[ \t]*!(me|atk|add|remove|rest|equip|set|skill|build|hide|reveal|train|foe|ally|money)\b[ \t]*(.*)$/gim, (line, cmd, rest) => {
             try {
                 const out = this.command(cmd.toLowerCase(), rest.trim(), this.state.player, results, involved);
@@ -511,8 +513,8 @@ export class Stage extends StageBase<any, Chat, State, any> {
                 (results.length ? ` Resolved, narrate exactly, without numbers: ${results.join(" ")}` : "") +
                 ` After your reply add any tags that apply.` +
                 (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known, tag <<me|Name>> (use this instead of <<new>> for them).` : "") +
-                ` New or unrated character only, never one already rated in Stats: <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
-                ` Item picked up or worn: <<gear|Name|item|type>>. Weapon dropped, thrown, broken or taken away: <<drop|Name|item>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
+                ` New or unrated character only, never one already rated in Stats (everyone in the scene; use their real name if the narrator knows it, even if other characters do not, else a short label like Young Man): <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
+                ` Item picked up or worn: <<gear|Name|item|type>>. Wound in the story not resolved above: <<hurt|Name|light,serious,critical or dead>>. Weapon dropped, thrown, broken or taken away: <<drop|Name|item>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
                 ` <<atk|attacker or group|target|type|item|body part aimed at>>, and stop before it lands. Finished exercise, practice or sport: <<train|Name, Name|strength,endurance,agility,sparring,aim|activity>>, listing the one or two it mainly builds, once per session.` +
                 ` Money changing hands: <<pay|payer|payee|amount|what for>> with realistic prices, using "world" for shops and employers.` +
                 ` Robbery or looting: <<rob|thief|victim>>, without stating how much; the game decides.` +
@@ -552,6 +554,16 @@ export class Stage extends StageBase<any, Chat, State, any> {
         }).replace(/<<drop\|([^<>]+)>>/gi, (_, b) => {
             const k = who(parts(b)[0]);
             if (k) this.unequip(k, parts(b)[1]);
+            return "";
+        }).replace(/<<hurt\|([^<>]+)>>/gi, (_, b) => {
+            const [name, level] = parts(b), k = who(name), f = k ? this.state.roster[k] : undefined;
+            const share = ({light: 0.2, serious: 0.5, critical: 0.8, dead: 1} as Record<string, number>)[key(level ?? "")];
+            // Skip anyone whose damage the game already worked out for this turn.
+            if (k && f && share && f.hp && !this.state.struck?.includes(k)) {
+                f.hp = share === 1 ? 0 : Math.max(1, f.hp - Math.round(f.max * share));
+                if (!introduced.includes(k)) introduced.push(k);
+                this.state.log = [`${f.name} is wounded (${level}): ${f.hp}/${f.max} HP left.`, ...this.state.log].slice(0, 12);
+            }
             return "";
         }).replace(/<<train\|([^<>]+)>>/gi, (_, b) => {
             const [names, attrs, activity] = parts(b);
