@@ -600,6 +600,21 @@ export class Stage extends StageBase<any, Chat, State, any> {
     }
 }
 
+// Totals as used in a fight, with the parts that make them up.
+function attackText(f: Fighter): string {
+    const w = f.weapon, gun = !!w && ["sidearm", "rifle", "heavy"].includes(w.c), muscle = gun ? 0 : 2 * (f.pow ?? 0);
+    const adds = (muscle ? ` ${muscle > 0 ? "+" : "-"} ${Math.abs(muscle)} strength` : "") + (w?.v ? ` + ${w.v} ${w.n}` : "");
+    return adds ? `${f.atk + muscle + (w?.v ?? 0)} (${f.atk}${adds})` : `${f.atk}`;
+}
+
+function defenceText(f: Fighter): string {
+    const areas = ["head", "torso", "arms", "legs"].map(area => {
+        const best = worn(f).filter(g => covers(g.n).includes(area)).sort((a, b) => b.v - a.v)[0];
+        return best ? `${area} ${f.def + best.v} (${f.def} + ${best.v} ${best.n})` : "";
+    }).filter(Boolean);
+    return areas.length ? `${areas.join(", ")}; elsewhere ${f.def}` : `${f.def}`;
+}
+
 function Sheet({state}: {state: State}) {
     const [q, setQ] = useState("");
     const here = (k: string) => k === state.player || state.scene.includes(k);
@@ -615,7 +630,9 @@ function Sheet({state}: {state: State}) {
             {f.hidden ? <p>Abilities unknown</p> : <>
                 <div className="bar" title="HP"><i style={{width: `${Math.max(0, Math.min(100, 100 * f.hp / f.max))}%`}}/>
                     <b>{f.hp ? `${f.hp} / ${f.max} HP` : "Down"}</b></div>
-                <dl>{([["Attack", f.atk], ["Defence", f.def], ["Speed", f.spd], ["Luck", f.lck],
+                <p>Attack: <b>{attackText(f)}</b></p>
+                <p>Defence: <b>{defenceText(f)}</b></p>
+                <dl>{([["Speed", f.spd], ["Luck", f.lck],
                     ["Strength", f.pow ?? 0], ["Agility", f.agi ?? 0], ["Gun accuracy", f.aim ?? 0], ["Endurance", f.end ?? 0]] as [string, number][])
                     .map(([n, v]) => <div key={n}><dt>{n}</dt><dd>{v}</dd></div>)}</dl>
                 <p>Weapon: {f.weapon ? `${f.weapon.n} (+${f.weapon.v})` : "none"}</p>
