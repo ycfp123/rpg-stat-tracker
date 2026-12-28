@@ -410,7 +410,12 @@ export class Stage extends StageBase<any, Chat, State, any> {
         }).trim();
         // Catch the common ways of introducing a character, before any attack is worked out.
         const intro = text.match(/\b(?:[Mm]y name is|[Mm]y name[’']s|[Mm]y character is|[Pp]laying as|I play(?: as)?)\s+([A-Z][\w’'-]+(?: [A-Z][\w’'-]+)?)/);
-        if (intro && /^(user|player)$/.test(this.state.player)) this.become(intro[1]);
+        // Or a story opening such as "Maya looked at..." or "*Maya quietly sits...".
+        const opens = text.match(/^[*\s]*([A-Z][a-z’'-]+(?: [A-Z][a-z’'-]+)?) (?:[a-z]+ly )?(?:[a-z]+(?:ed|s)|sat|stood|woke|ran|took|bent|knelt|came|went|got|saw)\b/);
+        const lead = opens && !/^(the|a|an|i|he|she|they|it|you|we|his|her|their|this|that|there|as|after|before|when|while|then)\b/i.test(opens[1])
+            && !this.state.roster[key(opens[1])] ? opens : null;
+        const named = intro ?? lead;
+        if (named && /^(user|player)$/.test(this.state.player)) this.become(named[1]);
         this.fight(text, results, involved);
 
         // Only characters in this scene cost tokens. Everyone else stays in storage.
@@ -431,7 +436,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
             stageDirections: `[Stats: ${sheet}.` +
                 (results.length ? ` Resolved, narrate exactly, without numbers: ${results.join(" ")}` : "") +
                 ` After your reply add any tags that apply.` +
-                (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known, tag <<me|Name>> and never <<new>> for them.` : "") +
+                (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known, tag <<me|Name>> (use this instead of <<new>> for them).` : "") +
                 ` New or unrated character only, never one already rated in Stats: <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
                 ` Item picked up or worn: <<gear|Name|item|type>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
                 ` <<atk|attacker or group|target|type|item>>, and stop before it lands. Finished exercise, practice or sport: <<train|Name, Name|strength,endurance,agility,sparring,aim|activity>>, listing the one or two it mainly builds, once per session.` +
