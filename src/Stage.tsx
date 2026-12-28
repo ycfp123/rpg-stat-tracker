@@ -240,11 +240,13 @@ export class Stage extends StageBase<any, Chat, State, any> {
         name = (name ?? "").trim();
         const k = key(name), old = this.state.player, r = this.state.roster;
         if (!k || k === old || /^(you|player|user)$/.test(k)) return;
-        const me = r[old], other = r[k];
+        const full = r[k] ? k : Object.keys(r).find(x => x.startsWith(k + " ") && !/\d$/.test(x)) ?? k;
+        const me = r[old], other = r[full];
         r[k] = !other ? {...me, name} : {...other, weapon: other.weapon ?? me.weapon, armor: other.armor ?? me.armor,
             cash: me.cash ?? other.cash, bank: me.bank ?? other.bank};
         r[k] = {...r[k], foe: false, hidden: false};
         delete r[old];
+        if (full !== k) { r[k] = {...r[k], name}; delete r[full]; }
         const swap = (x: string) => x === old ? k : x;
         this.state.player = k;
         this.state.scene = [...new Set(this.state.scene.map(swap))];
@@ -254,7 +256,8 @@ export class Stage extends StageBase<any, Chat, State, any> {
     // Adds one character or a numbered group. Also rates a card character or player once.
     spawn(name: string, skill: number, foe: boolean, count: number, pow = 0, agi = 0): string[] {
         name = name.trim();
-        if (/^(you|player|user)$/i.test(name)) name = this.state.roster[this.state.player].name;
+        if (/^(you|player|user)$/i.test(name) || (key(name).startsWith(this.state.player + " ") && !/\d$/.test(name)))
+            name = this.state.roster[this.state.player].name;
         if (key(name) === this.state.player) foe = false;
         const base = key(name).replace(/\s+\d+$/, "");
         const id = this.state.roster[key(name)] ? key(name) : this.state.roster[base] ? base : undefined;
@@ -525,7 +528,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
         this.state.turn = (this.state.turn ?? 0) + 1;
         const introduced: string[] = [], attacks: Attack[] = [];
         const parts = (b: string) => b.split("|").map(x => x.trim());
-        const who = (n: string) => /^(you|player|user)$/i.test(n) ? this.state.player : this.find(n);
+        const who = (n: string) => /^(you|player|user)$/i.test(n) || key(n).startsWith(this.state.player + " ") ? this.state.player : this.find(n);
         // Order matters: characters, then gear, then attacks.
         const unnamed = /^(user|player)$/.test(this.state.player);
         let text = msg.content.replace(/<<me\|([^<>]+)>>/gi, (_, n) => {
