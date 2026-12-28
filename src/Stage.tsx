@@ -254,6 +254,17 @@ export class Stage extends StageBase<any, Chat, State, any> {
         this.state.pending = this.state.pending.map(([a, t, w, h]): Attack => [swap(a), swap(t), w, h]).filter(([a, t]) => a !== t);
     }
 
+    // Swaps a description such as "Young Man" for the character's real name.
+    rename(from: string, to: string) {
+        const a = key(from ?? ""), b = key(to ?? ""), r = this.state.roster;
+        if (!b || !r[a] || r[b] || a === this.state.player) return;
+        r[b] = {...r[a], name: to.trim()};
+        delete r[a];
+        const swap = (x: string) => x === a ? b : x;
+        this.state.scene = this.state.scene.map(swap);
+        this.state.pending = this.state.pending.map(([x, y, w, h]): Attack => [swap(x), swap(y), w, h]);
+    }
+
     // Adds one character or a numbered group. Also rates a card character or player once.
     spawn(name: string, skill: number, foe: boolean, count: number, pow = 0, agi = 0): string[] {
         name = name.trim();
@@ -348,6 +359,18 @@ export class Stage extends StageBase<any, Chat, State, any> {
             if (!found.length || NOT_REAL.test(clause) || !subject.test(clause)) continue;
             const after = clause.slice(found[0].at);
             let target = this.mentioned(after).find(k => k !== this.state.player && r[k].hp);
+            // "the young man": that block, else the only other person here, else a new block. Never a guess.
+            const desc = after.match(/\b(?:the|a|an|this|that) ((?:[a-z-]+ ){0,2}?(?:man|woman|guy|girl|boy|stranger|guard))\b/i)?.[1];
+            if (!target && desc) {
+                const others = this.state.scene.filter(k => k !== this.state.player && r[k]?.hp);
+                target = r[key(desc)] ? key(desc) : others.length === 1 ? others[0] : undefined;
+                if (!target) {
+                    const name = desc.replace(/\b\w/g, c => c.toUpperCase());
+                    r[key(name)] = {...make(name), unrated: true};
+                    target = key(name);
+                }
+                if (!r[target].hp) continue;
+            }
             if (!target && /\b(him|her|them|it|one|guy|man|woman|closest|nearest|enemy|attacker)/i.test(after))
                 target = this.state.scene.find(k => r[k]?.foe && r[k].hp);
             if (!target && /\b(him|her|them)\b/i.test(after))
@@ -511,6 +534,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
         return {
             stageDirections: `[Stats: ${sheet}.` +
                 (results.length ? ` Resolved, narrate exactly, without numbers: ${results.join(" ")}` : "") +
+                (present.some(k => /(man|woman|guy|girl|boy|stranger|guard)( \d+)?$/.test(k)) ? ` Real name of a described person known: <<rename|label|name>>.` : "") +
                 ` After your reply add any tags that apply.` +
                 (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known, tag <<me|Name>> (use this instead of <<new>> for them).` : "") +
                 ` New or unrated character only, never one already rated in Stats (everyone in the scene; use their real name if the narrator knows it, even if other characters do not, else a short label like Young Man): <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
@@ -535,6 +559,10 @@ export class Stage extends StageBase<any, Chat, State, any> {
         const unnamed = /^(user|player)$/.test(this.state.player);
         let text = msg.content.replace(/<<me\|([^<>]+)>>/gi, (_, n) => {
             if (unnamed) this.become(n);
+            return "";
+        }).replace(/<<rename\|([^<>]+)>>/gi, (_, b) => {
+            const [from, to] = parts(b);
+            this.rename(from, to);
             return "";
         }).replace(/<<new\|([^<>]+)>>/gi, (_, b) => {
             const [name, skill, side, count, pow, agi, secret, wealth] = parts(b);
