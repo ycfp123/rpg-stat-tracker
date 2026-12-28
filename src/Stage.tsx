@@ -349,6 +349,40 @@ export class Stage extends StageBase<any, Chat, State, any> {
         }
     }
 
+    // The block for "a younger man": that label, else the only other person here, else a new one.
+    described(desc: string): string {
+        const r = this.state.roster, label = key(desc).replace(/\b(young|old)er\b/, "$1");
+        const others = this.state.scene.filter(k => k !== this.state.player && r[k]?.hp);
+        if (r[label]) return label;
+        if (others.length === 1) return others[0];
+        r[label] = {...make(label.replace(/\b\w/g, c => c.toUpperCase())), unrated: true};
+        return label;
+    }
+
+    // share is the part of max HP lost; 1 is fatal. Anyone already damaged this turn is skipped.
+    wound(k: string, share: number): boolean {
+        const f = this.state.roster[k];
+        if (!f?.hp || this.state.struck?.includes(k)) return false;
+        f.hp = share === 1 ? 0 : Math.max(1, f.hp - Math.round(f.max * share));
+        (this.state.struck ??= []).push(k);
+        this.state.log = [`${f.name} is wounded: ${f.hp}/${f.max} HP left.`, ...this.state.log].slice(0, 12);
+        return true;
+    }
+
+    // A gunshot wound in the narration with no attacker, on a described or named person.
+    shotWounds(text: string) {
+        const who = "(?:the|a|an) ((?:[a-z-]+ ){0,2}?(?:man|woman|guy|girl|boy|stranger|guard))";
+        for (const line of text.replace(/["“][^"”]*["”]/g, " ").split(/(?<=[.!?\n])/)) {
+            if (NOT_REAL.test(line)) continue;
+            const m = line.match(new RegExp(`\\b(?:(?:bullet|red) (?:hole|wound)|gunshot wound)\\b[^.]*?\\b(?:in|on|of)\\b[^.]*?\\b${who}\\b`, "i"))
+                ?? line.match(new RegExp(`\\b${who} (?:(?:is|was|gets|got) shot|takes a bullet)`, "i"));
+            if (!m) continue;
+            const k = this.described(m[1]);
+            this.wound(k, /\b(head|neck|throat|torso|chest|stomach|gut)\b/i.test(line) ? 0.8 : 0.5);
+            if (!this.state.scene.includes(k)) this.state.scene.push(k);
+        }
+    }
+
     // The player's attack in this prose. "later" means the AI must classify the object first.
     detect(text: string): {target: string, weapon?: Gear, hits?: Hit[]} | "later" | undefined {
         const r = this.state.roster, me = r[this.state.player];
@@ -362,13 +396,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
             // "the young man": that block, else the only other person here, else a new block. Never a guess.
             const desc = after.match(/\b(?:the|a|an|this|that) ((?:[a-z-]+ ){0,2}?(?:man|woman|guy|girl|boy|stranger|guard))\b/i)?.[1];
             if (!target && desc) {
-                const others = this.state.scene.filter(k => k !== this.state.player && r[k]?.hp);
-                target = r[key(desc)] ? key(desc) : others.length === 1 ? others[0] : undefined;
-                if (!target) {
-                    const name = desc.replace(/\b\w/g, c => c.toUpperCase());
-                    r[key(name)] = {...make(name), unrated: true};
-                    target = key(name);
-                }
+                target = this.described(desc);
                 if (!r[target].hp) continue;
             }
             if (!target && /\b(him|her|them|it|one|guy|man|woman|closest|nearest|enemy|attacker)/i.test(after))
@@ -515,6 +543,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
         if (named && /^(user|player)$/.test(this.state.player)) this.become(named[1]);
         this.pickUp(text);
         this.fight(text, results, involved);
+        this.shotWounds(text);
         this.pickUp(text, true);   // a thrown weapon leaves your hand after it lands
 
         // Only characters in this scene cost tokens. Everyone else stays in storage.
@@ -584,14 +613,11 @@ export class Stage extends StageBase<any, Chat, State, any> {
             if (k) this.unequip(k, parts(b)[1]);
             return "";
         }).replace(/<<hurt\|([^<>]+)>>/gi, (_, b) => {
-            const [name, level] = parts(b), k = who(name), f = k ? this.state.roster[k] : undefined;
+            const [name, level] = parts(b);
             const share = ({light: 0.2, serious: 0.5, critical: 0.8, dead: 1} as Record<string, number>)[key(level ?? "")];
-            // Skip anyone whose damage the game already worked out for this turn.
-            if (k && f && share && f.hp && !this.state.struck?.includes(k)) {
-                f.hp = share === 1 ? 0 : Math.max(1, f.hp - Math.round(f.max * share));
-                if (!introduced.includes(k)) introduced.push(k);
-                this.state.log = [`${f.name} is wounded (${level}): ${f.hp}/${f.max} HP left.`, ...this.state.log].slice(0, 12);
-            }
+            if (!share || !name) return "";
+            const k = who(name) ?? this.spawn(name, 2, false, 1)[0];
+            if (this.wound(k, share) && !introduced.includes(k)) introduced.push(k);
             return "";
         }).replace(/<<train\|([^<>]+)>>/gi, (_, b) => {
             const [names, attrs, activity] = parts(b);
