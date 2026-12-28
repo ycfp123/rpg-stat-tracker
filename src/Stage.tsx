@@ -5,7 +5,7 @@ import {LoadResponse} from "@chub-ai/stages-ts/dist/types/load";
 // ---------- Tuning: edit these to change game balance ----------
 const WEAPONS: Record<string, number> = {harmless: 0, improvised: 2, blade: 4, sidearm: 6, rifle: 8, heavy: 10};
 const ARMOR: Record<string, number> = {light: 2, armored: 4};
-const MAX_IN_PROMPT = 6;
+const MAX_IN_PROMPT = 4;
 const SESSIONS = 3;      // training sessions needed for +1
 const CAP = 4;           // most that training can reach
 const COOLDOWN = 5;      // AI replies before the same training counts again
@@ -18,10 +18,10 @@ const TRAINABLE = ["strength", "endurance", "agility", "sparring", "aim"];
 
 type Gear = {n: string, v: number, c: string};
 type Fighter = {name: string, lvl: number, xp: number, hp: number, max: number, atk: number, def: number,
-    spd: number, lck: number, weapon?: Gear, armor?: Gear, foe?: boolean, unrated?: boolean, pow?: number, agi?: number, hidden?: boolean,
+    spd: number, lck: number, weapon?: Gear, extra?: Gear[], armor?: Gear | Gear[], foe?: boolean, unrated?: boolean, pow?: number, agi?: number, hidden?: boolean,
     aim?: number, end?: number, cash?: number, bank?: number, wealth?: string, train?: Record<string, number>, last?: Record<string, number>};
 type Hit = {label: string, aim: number, mult: number};
-type Attack = [string, string, Gear?];
+type Attack = [string, string, Gear?, Hit?];
 type State = {roster: Record<string, Fighter>, player: string, scene: string[], log: string[], pending: Attack[], acted: boolean, turn?: number, notes?: string[], paid?: Record<string, number>};
 type Chat = any;
 
@@ -81,6 +81,21 @@ function improvise(text: string, fallback: string): Gear {
     return {n: n || fallback, v: WEAPONS[c], c};
 }
 
+// What each piece covers, judged from its name.
+function covers(name: string): string[] {
+    const n = name.toLowerCase();
+    if (/helmet|helm\b|mask|hood/.test(n)) return ["head"];
+    if (/full|whole.body/.test(n)) return ["head", "torso", "arms", "legs"];
+    if (/glove|gauntlet|bracer|elbow|arm guard/.test(n)) return ["arms"];
+    if (/boot|greave|knee|shin|leg/.test(n)) return ["legs"];
+    if (/jacket|coat/.test(n)) return ["torso", "arms"];
+    if (/vest|plate|chest/.test(n)) return ["torso"];
+    return ["torso", "arms", "legs"];
+}
+const slot = (part: string) => /^(head|face|jaw|nose|temple|throat|neck|skull|chin|eye)/.test(part) ? "head"
+    : /^(arm|hand|shoulder|wrist|elbow)/.test(part) ? "arms" : /^(leg|knee|foot|feet|shin|thigh|ankle)/.test(part) ? "legs" : "torso";
+const worn = (f: Fighter): Gear[] => ([] as Gear[]).concat(f.armor ?? []);   // also reads older single-armor saves
+
 function make(name: string, skill = 2): Fighter {
     const s = Math.min(Math.max(Math.floor(skill) || 2, 1), 5);
     return {name: name.trim(), lvl: s, xp: 0, hp: 16 + 8 * s, max: 16 + 8 * s, atk: 3 + 2 * s, def: s, spd: 2 + s, lck: s};
@@ -125,7 +140,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
         if (!crit && (roll === 1 || reach < need)) return `${a.name} misses ${t.name}${hit?.label ? `'s ${hit.label}` : ""}.`;
         const muscle = w && ["sidearm", "rifle", "heavy"].includes(w.c) ? 0 : 2 * (a.pow ?? 0);
         let dmg = w?.c === "harmless" ? 1 : Math.max(1, Math.round(
-            (a.atk + muscle + (w?.v ?? 0) + d(6) - t.def - (t.armor?.v ?? 0)) * (hit?.mult ?? 1)));
+            (a.atk + muscle + (w?.v ?? 0) + d(6) - t.def - Math.max(0, ...worn(t).filter(g => covers(g.n).includes(slot(hit?.label ?? ""))).map(g => g.v))) * (hit?.mult ?? 1)));
         if (crit && w?.c !== "harmless") dmg *= 2;
         const floor = !a.foe && !t.foe ? 1 : 0;   // friendly bouts stop before a knockout
         t.hp = Math.max(floor, t.hp - dmg);
@@ -233,7 +248,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
         const swap = (x: string) => x === old ? k : x;
         this.state.player = k;
         this.state.scene = [...new Set(this.state.scene.map(swap))];
-        this.state.pending = this.state.pending.map(([a, t, w]): Attack => [swap(a), swap(t), w]).filter(([a, t]) => a !== t);
+        this.state.pending = this.state.pending.map(([a, t, w, h]): Attack => [swap(a), swap(t), w, h]).filter(([a, t]) => a !== t);
     }
 
     // Adds one character or a numbered group. Also rates a card character or player once.
@@ -268,7 +283,55 @@ export class Stage extends StageBase<any, Chat, State, any> {
     }
 
     equip(k: string, g: Gear) {
-        this.state.roster[k][ARMOR[g.c] === undefined ? "weapon" : "armor"] = g;
+        const f = this.state.roster[k];
+        if (ARMOR[g.c] !== undefined) {
+            // A new piece replaces only what covers the same area.
+            f.armor = [...worn(f).filter(x => !covers(x.n).some(c => covers(g.n).includes(c))), g];
+            return;
+        }
+        // The newest weapon is in hand; up to two others stay carried.
+        f.extra = [f.weapon, ...(f.extra ?? [])].filter((x): x is Gear => !!x && key(x.n) !== key(g.n)).slice(0, 2);
+        f.weapon = g;
+    }
+
+    // Removes one carried weapon or the armor. With no name, the weapon in hand goes.
+    unequip(k: string, item = "") {
+        const f = this.state.roster[k], word = key(item).split(" ").pop()!;
+        const is = (g?: Gear) => !!g && !!word && key(g.n).split(" ").pop() === word;
+        if (worn(f).some(is)) { f.armor = worn(f).filter(g => !is(g)); return; }
+        if (f.extra?.some(is)) f.extra = f.extra.filter(g => !is(g));
+        else f.weapon = f.extra?.shift();
+    }
+
+    // Equips a weapon the player picks up or draws in their own narration.
+    pickUp(text: string, thrown = false) {
+        const me = this.state.roster[this.state.player];
+        const mine = new RegExp(`(^|[^\\w])(I|${escape(me.name.split(" ")[0])})(?![\\w’'])`, "i");
+        const take = /\b(?:pick(?:s|ed|ing)? up|grab(?:s|bed|bing)?|draw(?:s|ing)?|drew|pull(?:s|ed|ing)? out)\s+(?:a|an|the|my|her|his|their)\s+((?:[\w-]+ ){0,2}?(pipe|bat|crowbar|wrench|hammer|chain|bottle|brick|rock|stick|plank|shovel|knife|dagger|sword|machete|axe|hatchet|pistol|handgun|revolver|gun|rifle|shotgun))\b/i;
+        for (const line of text.replace(/["“][^"”]*["”]/g, " ").split(/(?<=[.!?\n])/)) {
+            if (NOT_REAL.test(line)) continue;
+            const held = [me.weapon, ...(me.extra ?? []), ...worn(me)].filter((x): x is Gear => !!x);
+            const object = `(?:(?:the|a|an|my|her|his|their) (?:[\\w-]+ ){0,2}?(?:${held.map(g => escape(g.n.split(" ").pop()!) + "|").join("")}weapon)\\b|it\\b)`;
+            const verbs = thrown ? "(?:throw(?:s|ing)?|threw|toss(?:es|ed|ing)?|hurl(?:s|ed|ing)?)"
+                : "(?:drop(?:s|ped|ping)?|discard(?:s|ed|ing)?|let(?:s|ting)? go of|take(?:s)? off|took off|taking off|remove(?:s|d)?|(?:put|set)(?:s|ting)? down|(?:throw(?:s|ing)?|threw|toss(?:es|ed|ing)?) (?:down|aside|away))";
+            const lose = held.length > 0 && line.match(new RegExp(`\\b(?:${verbs} ${object}|(?:drop|put|set|toss|throw)(?:s|ed|ting|ping)? ${object} (?:down|aside|away))`, "i"));
+            if (lose && mine.test(line.slice(0, lose.index))) this.unequip(this.state.player, lose[0].replace(/\s+(down|aside|away)$/i, ""));
+            if (thrown) continue;
+            const on = line.match(/\b(?:put(?:s|ting)? on|strap(?:s|ped|ping)? on|don(?:s|ned|ning)|wear(?:s|ing))\b/i);
+            if (on && mine.test(line.slice(0, on.index)))
+                for (const x of line.slice(on.index).matchAll(/\b(?:a|an|the|my|her|his|their|some)\s+((?:[\w-]+ ){0,2}?(vest|armor|armour|helmet|mask|jacket|coat|gloves|gauntlets|bracers|pads|boots|greaves))\b/gi))
+                    this.equip(this.state.player, gear(x[1], /helmet|mask|jacket|coat|gloves|boots/i.test(x[2]) ? "light" : "armored")!);
+            const m = line.match(take);
+            if (!m || !mine.test(line.slice(0, m.index)) || (lose && m.index! < lose.index!)) {
+                if (m && lose && mine.test(line.slice(0, m.index)) && m.index! < lose.index!) this.unequip(this.state.player, lose[0].replace(/\s+(down|aside|away)$/i, ""));
+                continue;
+            }
+            if (/\b(man|woman|guy|he|she|they|him|them)\s+$/i.test(line.slice(0, m.index))) continue;
+            const noun = m[2].toLowerCase();
+            const type = /knife|dagger|sword|machete|axe|hatchet/.test(noun) ? "blade"
+                : /rifle|shotgun/.test(noun) ? "rifle" : /pistol|handgun|revolver|gun/.test(noun) ? "sidearm" : "improvised";
+            this.equip(this.state.player, gear(m[1], type)!);
+        }
     }
 
     // The player's attack in this prose. "later" means the AI must classify the object first.
@@ -286,10 +349,16 @@ export class Stage extends StageBase<any, Chat, State, any> {
             if (!target && /\b(him|her|them)\b/i.test(after))
                 target = this.state.scene.find(k => k !== this.state.player && r[k]?.hp);
             if (!target) continue;
-            const kinds = found.map(x => x.kind), w = me.weapon, hits = blows(clause);
+            const kinds = found.map(x => x.kind), hits = blows(clause);
+            const carried = [me.weapon, ...(me.extra ?? [])].filter((x): x is Gear => !!x);
+            const isGun = (g: Gear) => ["sidearm", "rifle", "heavy"].includes(g.c);
+            const w = carried.find(g => new RegExp(`\\b${escape(key(g.n).split(" ").pop()!)}\\b`, "i").test(clause))
+                ?? (kinds.includes("ranged") ? carried.find(isGun)
+                    : (kinds.includes("blade") ? carried.find(g => g.c === "blade") : undefined) ?? carried.find(g => !isGun(g)))
+                ?? me.weapon;
             if (kinds.includes("unarmed")) return {target, hits};
             const gun = !!w && ["sidearm", "rifle", "heavy"].includes(w.c);
-            if (kinds.includes("thrown")) return {target, weapon: improvise(after, "a thrown object"), hits};
+            if (kinds.includes("thrown")) return {target, weapon: improvise(after.replace(/^\w+\s+(?:(?:a|an|the|my|his|her)\s+)?/, ""), "a thrown object"), hits};
             const using = after.match(/\bwith (?:a|an|the|my|his|her) ([\w -]+)/i)?.[1]
                 ?? after.match(/^(?:swing(?:s|ing)?|swung) (?:a|an|the|my|his|her) (?!fist|hand|arm|leg|foot)([\w -]+)/i)?.[1];
             if (using) {
@@ -320,11 +389,11 @@ export class Stage extends StageBase<any, Chat, State, any> {
         struck.forEach(k => {
             if (roster[k]?.foe && !attacks.some(a => a[0] === k)) attacks.push([k, player, roster[k].weapon]);
         });
-        for (const [ak, tk, w] of attacks) {
+        for (const [ak, tk, w, part] of attacks) {
             const a = roster[ak], t = roster[tk];
             if (!a?.hp || !t?.hp) continue;
             involved.add(ak).add(tk);
-            results.push(this.strike(a, t, w, tk === player && DEFEND.test(text) ? 4 : 0));
+            results.push(this.strike(a, t, w, tk === player && DEFEND.test(text) ? 4 : 0, part));
         }
         this.state.pending = [];
         this.state.acted = results.some(x => x.startsWith(roster[player].name + " "));
@@ -416,7 +485,9 @@ export class Stage extends StageBase<any, Chat, State, any> {
             && !this.state.roster[key(opens[1])] ? opens : null;
         const named = intro ?? lead;
         if (named && /^(user|player)$/.test(this.state.player)) this.become(named[1]);
+        this.pickUp(text);
         this.fight(text, results, involved);
+        this.pickUp(text, true);   // a thrown weapon leaves your hand after it lands
 
         // Only characters in this scene cost tokens. Everyone else stays in storage.
         const present = [...new Set([...involved, ...this.mentioned(text), ...this.state.scene, this.state.player])]
@@ -424,9 +495,9 @@ export class Stage extends StageBase<any, Chat, State, any> {
             .slice(0, MAX_IN_PROMPT);
         const sheet = present.map(k => {
             const f = this.state.roster[k];
-            return `${f.name} L${f.lvl} HP${f.hp}/${f.max} A${f.atk + (f.weapon?.v ?? 0)} D${f.def + (f.armor?.v ?? 0)}` +
-                (f.weapon ? ` ${f.weapon.n}` : "") + (f.armor ? ` ${f.armor.n}` : "") + (f.unrated ? " unrated" : "") + (f.hidden ? " (abilities secret, don't reveal)" : "") + (f.hp ? "" : " DOWN") +
-                (k === this.state.player ? ` cash $${this.purse(k).cash} bank $${f.bank}` : "");
+            return `${f.name} L${f.lvl} HP${f.hp}/${f.max} A${f.atk + (f.weapon?.v ?? 0)} D${f.def}` +
+                (f.weapon ? ` ${f.weapon.n}` : "") + (f.extra?.length ? ` also ${f.extra.map(g => g.n).join(", ")}` : "") + (worn(f).length ? ` wearing ${worn(f).map(g => g.n).join(", ")}` : "") + (f.unrated ? " unrated" : "") + (f.hidden ? " (abilities secret, don't reveal)" : "") + (f.hp ? "" : " DOWN") +
+                (k === this.state.player && /\$\d|\b(money|cash|bank|pay|pays|paid|buy|buys|bought|price|cost|costs|afford|sell|sells|sold|wallet|dollars?|rob|steal)\b/i.test(text) ? ` cash $${this.purse(k).cash} bank $${f.bank}` : "");
         }).join("; ");
         const notes = (this.state.notes ?? []).join(" ");
         this.state.notes = [];
@@ -438,8 +509,8 @@ export class Stage extends StageBase<any, Chat, State, any> {
                 ` After your reply add any tags that apply.` +
                 (/^(user|player)$/.test(this.state.player) ? ` The player's character is unnamed; once their name is known, tag <<me|Name>> (use this instead of <<new>> for them).` : "") +
                 ` New or unrated character only, never one already rated in Stats: <<new|Name|skill 1-5|foe or ally|count (1 for a named person)|strength -2..2|agility -2..2|hidden or open|broke, average or rich>> (hidden if their real ability is a mystery or looks deceive), judging strength and agility from their description (height, build, age, injuries; 0 is average).` +
-                ` Item picked up or worn: <<gear|Name|item|type>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
-                ` <<atk|attacker or group|target|type|item>>, and stop before it lands. Finished exercise, practice or sport: <<train|Name, Name|strength,endurance,agility,sparring,aim|activity>>, listing the one or two it mainly builds, once per session.` +
+                ` Item picked up or worn: <<gear|Name|item|type>>. Weapon dropped, thrown, broken or taken away: <<drop|Name|item>>. Attack not resolved above, by anyone including ${this.state.roster[this.state.player]?.name}:` +
+                ` <<atk|attacker or group|target|type|item|body part aimed at>>, and stop before it lands. Finished exercise, practice or sport: <<train|Name, Name|strength,endurance,agility,sparring,aim|activity>>, listing the one or two it mainly builds, once per session.` +
                 ` Money changing hands: <<pay|payer|payee|amount|what for>> with realistic prices, using "world" for shops and employers.` +
                 ` Robbery or looting: <<rob|thief|victim>>, without stating how much; the game decides.` +
                 (notes ? ` Money update, narrate consistently: ${notes}` : "") +
@@ -475,6 +546,10 @@ export class Stage extends StageBase<any, Chat, State, any> {
             const [name, item, type] = parts(b), k = who(name), g = gear(item, type);
             if (k && g) this.equip(k, g);
             return "";
+        }).replace(/<<drop\|([^<>]+)>>/gi, (_, b) => {
+            const k = who(parts(b)[0]);
+            if (k) this.unequip(k, parts(b)[1]);
+            return "";
         }).replace(/<<train\|([^<>]+)>>/gi, (_, b) => {
             const [names, attrs, activity] = parts(b);
             (names ?? "").split(",").forEach(n => {
@@ -497,7 +572,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
             if (a && z) this.rob(a, z);
             return "";
         }).replace(/<<atk\|([^<>]+)>>/gi, (_, b) => {
-            const [from, to, type, item] = parts(b), tk = who(to ?? "");
+            const [from, to, type, item, part] = parts(b), tk = who(to ?? "");
             const q = key(from).replace(/s$/, ""), one = who(from);
             const all = Object.keys(this.state.roster);
             const group = all.includes(key(from)) ? [key(from)] : all.filter(k => k.startsWith(q + " "));
@@ -506,7 +581,7 @@ export class Stage extends StageBase<any, Chat, State, any> {
                 if (!tk || !f.hp || (k === this.state.player && this.state.acted)) return;
                 const g = gear(item, type);
                 if (g && !f.weapon && k !== this.state.player && WEAPONS[g.c] !== undefined) f.weapon = g;
-                attacks.push([k, tk, g ?? f.weapon]);
+                attacks.push([k, tk, g ?? f.weapon, part ? blows(`the ${part}`)[0] : undefined]);
             });
             return "";
         });
@@ -541,7 +616,8 @@ function Sheet({state}: {state: State}) {
                     ["Strength", f.pow ?? 0], ["Agility", f.agi ?? 0], ["Gun accuracy", f.aim ?? 0], ["Endurance", f.end ?? 0]] as [string, number][])
                     .map(([n, v]) => <div key={n}><dt>{n}</dt><dd>{v}</dd></div>)}</dl>
                 <p>Weapon: {f.weapon ? `${f.weapon.n} (+${f.weapon.v})` : "none"}</p>
-                <p>Armor: {f.armor ? `${f.armor.n} (+${f.armor.v})` : "none"}</p>
+                {!!f.extra?.length && <p>Also carrying: {f.extra.map(g => `${g.n} (+${g.v})`).join(", ")}</p>}
+                <p>Armor: {worn(f).length ? worn(f).map(g => `${g.n} (+${g.v}, ${covers(g.n).join("/")})`).join("; ") : "none"}</p>
                 <p>Cash: {f.cash === undefined ? "unknown" : `$${f.cash}`}{k === state.player && f.bank !== undefined && `, bank: $${f.bank}`}</p>
                 <p>XP: {f.xp} of {f.lvl * 50}</p>
                 {Object.entries(f.train ?? {}).some(([, n]) => n > 0) && <p>Training: {Object.entries(f.train ?? {})
